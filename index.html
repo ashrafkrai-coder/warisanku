@@ -871,9 +871,16 @@ function relLabel(aId,bId){const by=index(),a=by[aId],b=by[bId];if(!a||!b)return
 
 /* ---------- LAYOUT ---------- */
 function layout(){
-  const by=index(),placed=new Set(),info=new Map(),pos={},units=[];
+  computeGenerations();
+  const by=index(),placed=new Set(),info=new Map(),pos={},marriages=[],marriageKeys=new Set();
+  DB.members.forEach(m=>{
+    if(!m.pasangan||!by[m.pasangan]||m.id===m.pasangan)return;
+    const ids=[String(m.id),String(m.pasangan)].sort(),key=ids.join('\u0000');
+    if(marriageKeys.has(key))return;
+    marriageKeys.add(key);marriages.push({a:m.id,b:m.pasangan});
+  });
   const childMap={};
-  DB.members.forEach(m=>{const p=(m.ayah&&by[m.ayah])?m.ayah:((m.ibu&&by[m.ibu])?m.ibu:null);if(p)(childMap[p]=childMap[p]||[]).push(m.id);});
+  DB.members.forEach(m=>[m.ayah,m.ibu].forEach(p=>{if(p&&by[p])(childMap[p]=childMap[p]||[]).push(m.id);}));
   const hasP=id=>{const m=by[id];return !!((m.ayah&&by[m.ayah])||(m.ibu&&by[m.ibu]));};
   const birth=m=>yearOf(m.lahir)||9999;
   function spouseOf(m){if(!m.pasangan||!by[m.pasangan]||placed.has(m.pasangan))return null;const s=by[m.pasangan];if(hasP(s.id))return null;return s;}
@@ -883,23 +890,31 @@ function layout(){
     const total=kw.reduce((a,b)=>a+b,0)+Math.max(0,kids.length-1)*GAP_X;
     const own=NODE_W+(sp?GAP_S+NODE_W:0);const w=Math.max(own,total,NODE_W);
     info.set(pid,{sp:sp?sp.id:null,kids:kids,kw:kw,own:own,w:w,depth:depth});return w;}
-  function place(pid,x,depth){const inf=info.get(pid);const ux=x+(inf.w-inf.own)/2,y=depth*LEVEL_H;
-    pos[pid]={x:ux,y:y,d:depth};if(inf.sp)pos[inf.sp]={x:ux+NODE_W+GAP_S,y:y,d:depth,sp:true};
-    units.push({a:pid,b:inf.sp,cx:ux+inf.own/2,y:y,own:inf.own,kids:inf.kids});
+  function place(pid,x,depth){const inf=info.get(pid);const ux=x+(inf.w-inf.own)/2,y=genOf(pid)*LEVEL_H;
+    pos[pid]={x:ux,y:y,d:genOf(pid)};if(inf.sp)pos[inf.sp]={x:ux+NODE_W+GAP_S,y:genOf(inf.sp)*LEVEL_H,d:genOf(inf.sp),sp:true};
     const total=inf.kw.reduce((a,b)=>a+b,0)+Math.max(0,inf.kids.length-1)*GAP_X;
     let cx=x+(inf.w-total)/2;inf.kids.forEach((k,i)=>{place(k,cx,depth+1);cx+=inf.kw[i]+GAP_X;});}
   const roots=DB.members.filter(m=>!hasP(m.id)).sort((a,b)=>(a.jantina===b.jantina?0:(a.jantina==='L'?-1:1))||birth(a)-birth(b));
   let cursor=0;
   roots.forEach(r=>{if(placed.has(r.id))return;const w=measure(r.id,0);place(r.id,cursor,0);cursor+=w+140;});
   DB.members.forEach(m=>{if(!placed.has(m.id)){const w=measure(m.id,0);place(m.id,cursor,0);cursor+=w+140;}});
+  const familyMap=new Map();
+  DB.members.forEach(m=>{
+    const parents=[m.ayah,m.ibu].filter(p=>p&&by[p]);
+    if(!parents.length)return;
+    const key=parents.slice().sort().join('\u0000');
+    let family=familyMap.get(key);
+    if(!family){family={parents:parents,children:[]};familyMap.set(key,family);}
+    family.children.push(m.id);
+  });
+  const families=Array.from(familyMap.values());
   let minX=1e9,minY=1e9,maxX=-1e9,maxY=-1e9;
   Object.keys(pos).forEach(k=>{const p=pos[k];minX=Math.min(minX,p.x);maxX=Math.max(maxX,p.x+NODE_W);minY=Math.min(minY,p.y);maxY=Math.max(maxY,p.y+NODE_H);});
   if(!isFinite(minX)){minX=0;minY=0;maxX=400;maxY=200;}
   const offX=PAD_X-minX,offY=PAD_Y-minY;
   Object.keys(pos).forEach(k=>{pos[k].x+=offX;pos[k].y+=offY;});
-  units.forEach(u=>{u.cx+=offX;u.y+=offY;});
-  UI.pos=pos;UI.bounds={w:(maxX-minX)+PAD_X*2,h:(maxY-minY)+PAD_Y*2,units:units};
-  return {pos:pos,units:units,bounds:UI.bounds};
+  UI.pos=pos;UI.bounds={w:(maxX-minX)+PAD_X*2,h:(maxY-minY)+PAD_Y*2};
+  return {pos:pos,marriages:marriages,families:families,bounds:UI.bounds};
 }
 
 /* ---------- TREE ---------- */
@@ -928,13 +943,27 @@ function renderTree(){
   svg.setAttribute('width',L.bounds.w);svg.setAttribute('height',L.bounds.h);
   svg.setAttribute('viewBox','0 0 '+L.bounds.w+' '+L.bounds.h);
   let paths='';
-  L.units.forEach(u=>{
-    if(u.b&&L.pos[u.b]){const y=u.y+NODE_H/2,x1=L.pos[u.a].x+NODE_W,x2=L.pos[u.b].x,mx=(x1+x2)/2;
-      paths+='<path class="mar" d="M'+x1+' '+y+'H'+x2+'"/><path class="mar" d="M'+(mx-4)+' '+(y-4)+'l4 4 4-4M'+(mx-4)+' '+(y+4)+'l4-4 4 4" stroke-width="1.6"/>';}
-    if(u.kids.length){const by1=u.y+NODE_H,busY=by1+36;const cxs=u.kids.map(k=>L.pos[k]?L.pos[k].x+NODE_W/2:u.cx);
-      const lo=Math.min.apply(null,cxs.concat([u.cx])),hi=Math.max.apply(null,cxs.concat([u.cx]));
-      paths+='<path class="trunk" d="M'+u.cx+' '+by1+'V'+busY+'"/>';if(hi>lo)paths+='<path class="trunk" d="M'+lo+' '+busY+'H'+hi+'"/>';
-      cxs.forEach(cx=>{paths+='<path d="M'+cx+' '+busY+'V'+(u.y+LEVEL_H)+'"/>';});}});
+  L.marriages.forEach(pair=>{
+    const a=L.pos[pair.a],b=L.pos[pair.b];if(!a||!b)return;
+    const left=a.x<=b.x?a:b,right=left===a?b:a;
+    const x1=left.x+NODE_W,x2=right.x,y1=left.y+NODE_H/2,y2=right.y+NODE_H/2;
+    paths+='<path class="mar" d="M'+x1+' '+y1+'L'+x2+' '+y2+'"/>';
+    if(y1===y2){const mx=(x1+x2)/2;
+      paths+='<path class="mar" d="M'+(mx-4)+' '+(y1-4)+'l4 4 4-4M'+(mx-4)+' '+(y1+4)+'l4-4 4 4" stroke-width="1.6"/>';}
+  });
+  L.families.forEach(family=>{
+    const parents=family.parents.map(id=>L.pos[id]).filter(Boolean);
+    const children=family.children.map(id=>L.pos[id]).filter(Boolean);
+    if(!parents.length||!children.length)return;
+    const parentX=parents.reduce((sum,p)=>sum+p.x+NODE_W/2,0)/parents.length;
+    const parentBottom=Math.max.apply(null,parents.map(p=>p.y+NODE_H));
+    const childTop=Math.min.apply(null,children.map(p=>p.y));
+    const busY=Math.min(parentBottom+36,childTop-12);
+    const childXs=children.map(p=>p.x+NODE_W/2),lo=Math.min.apply(null,childXs.concat([parentX])),hi=Math.max.apply(null,childXs.concat([parentX]));
+    paths+='<path class="trunk" d="M'+parentX+' '+parentBottom+'V'+busY+'"/>';
+    if(hi>lo)paths+='<path class="trunk" d="M'+lo+' '+busY+'H'+hi+'"/>';
+    children.forEach(p=>{paths+='<path d="M'+(p.x+NODE_W/2)+' '+busY+'V'+p.y+'"/>';});
+  });
   svg.innerHTML=paths;
   $('#canvas').style.width=L.bounds.w+'px';$('#canvas').style.height=L.bounds.h+'px';
   applyTransform();if(!UI.fit){fitView();UI.fit=true;}
