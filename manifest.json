@@ -1,0 +1,22 @@
+{
+  "name": "WarisanKu — Susur Galur Keturunan",
+  "short_name": "WarisanKu",
+  "description": "Aplikasi susur galur keturunan keluarga dengan kawalan Admin/Waris, foto profil dan sandaran Google Sheets.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#08110e",
+  "theme_color": "#08110e",
+  "lang": "ms",
+  "dir": "ltr",
+  "categories": ["lifestyle", "productivity"],
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
