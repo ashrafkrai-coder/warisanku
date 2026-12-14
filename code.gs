@@ -5,11 +5,14 @@
 4) Deploy > New deployment > jenis: Web app
    - Execute as : Me
    - Who has access : Anyone
-5) Salin Web app URL (/exec) & masukkan Kunci API yang sama dalam aplikasi WarisanKu */
+5) Salin Web app URL (/exec) & masukkan Kunci API yang sama dalam aplikasi WarisanKu
+Nota: log pendaftaran tidak memerlukan API key kerana borang daftar digunakan sebelum tetapan API boleh diisi. Permintaan itu hanya boleh menambah baris Pendaftaran; jangan kongsi spreadsheet kepada umum. */
 
 var API_SECRET = 'tukar-kunci-rahsia-anda-2026';
 var SHEET_NAME = 'WarisanKu';
 var HEADERS = ['id','nama','jantina','lahir','meninggal','hidup','ayah','ibu','pasangan','lokasi','pekerjaan','catatan','foto','foto2'];
+var REGISTRATION_SHEET_NAME = 'Pendaftaran';
+var REGISTRATION_HEADERS = ['id_akaun','nama','nama_pengguna','peranan','tarikh_daftar'];
 
 function getSheet_() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -19,6 +22,17 @@ function getSheet_() {
   }
   if (s.getLastRow() < 1) {
     s.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]);
+  }
+  return s;
+}
+
+function getRegistrationSheet_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var s = ss.getSheetByName(REGISTRATION_SHEET_NAME);
+  if (!s) s = ss.insertSheet(REGISTRATION_SHEET_NAME);
+  if (s.getLastRow() < 1) {
+    s.getRange(1, 1, 1, REGISTRATION_HEADERS.length).setValues([REGISTRATION_HEADERS]);
+    s.setFrozenRows(1);
   }
   return s;
 }
@@ -81,8 +95,30 @@ function doGet(e) {
 function doPost(e) {
   try {
     var body = JSON.parse(e.postData.contents);
-    if (API_SECRET && body.key !== API_SECRET) {
+    if (body.action !== 'register' && API_SECRET && body.key !== API_SECRET) {
       return out_({ ok: false, error: 'Kunci API tidak sah.' });
+    }
+    if (body.action === 'register') {
+      var r = body.registration || {};
+      var id = String(r.id || '').trim();
+      var nama = String(r.nama || '').trim();
+      var username = String(r.username || '').trim().toLowerCase();
+      var role = String(r.role || '');
+      if (!id || id.length > 80 || !nama || nama.length > 100 || !/^[a-z0-9_.]{3,20}$/.test(username) || (role !== 'admin' && role !== 'waris')) {
+        return out_({ ok: false, error: 'Maklumat pendaftaran tidak sah.' });
+      }
+      var lock = LockService.getScriptLock();
+      lock.waitLock(10000);
+      try {
+        var rs = getRegistrationSheet_();
+        rs.appendRow([safeFormula_(id), safeFormula_(nama), safeFormula_(username), role, new Date()]);
+        var row = rs.getLastRow();
+        rs.getRange(row, 1, 1, 4).setNumberFormat('@');
+        rs.getRange(row, 5).setNumberFormat('yyyy-mm-dd hh:mm:ss');
+      } finally {
+        lock.releaseLock();
+      }
+      return out_({ ok: true });
     }
     if (body.action === 'push') {
       var s = getSheet_();

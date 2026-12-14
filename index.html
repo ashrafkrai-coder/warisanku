@@ -533,7 +533,7 @@ select.mini{padding:7px 10px;border-radius:99px;border:1px solid var(--line);bac
       <button class="btn icon ghost" id="btnLogout" title="Log keluar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 3h4a1 1 0 011 1v16a1 1 0 01-1 1h-4M10 17l5-5-5-5M15 12H3"/></svg></button>
       <span class="pill hide-sm" id="netPill"><span class="dot" id="netDot"></span><span id="netTxt">Dalam talian</span></span>
       <span class="pill hide-sm" id="syncPill" style="display:none"><span class="dot gold" id="syncDot"></span><span id="syncTxt">Google Sheets</span></span>
-      <button class="btn icon ghost hide-sm" id="btnTheme" title="Tukar tema"></button>
+      <button class="btn icon ghost" id="btnTheme" title="Tukar tema" aria-label="Tukar tema"></button>
       <button class="btn sm ghost hide-sm" id="btnGallery">🖼️ Galeri</button>
       <button class="btn icon ghost hide-sm" id="btnPrint" title="Cetak carta"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M7 8V3h10v5M7 18H5a2 2 0 01-2-2v-4a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2h-2"/><rect x="7" y="14" width="10" height="7" rx="1"/></svg></button>
       <button class="btn sm ghost hide-sm adminonly" id="btnImport">Import</button>
@@ -748,6 +748,15 @@ function authNote(){
 function shake(){$('#authCard').classList.remove('shake');void $('#authCard').offsetWidth;$('#authCard').classList.add('shake');}
 function authErr(id,msg){const e=$(id);e.textContent=msg;e.classList.add('on');shake();}
 
+async function recordRegistration(u){
+  if(!CFG.gsUrl)return;
+  try{
+    const res=await withTimeout(gsPost(CFG.gsUrl,{action:'register',registration:{id:u.id,nama:u.nama,username:u.username,role:u.role}}),15000);
+    if(!res||!res.ok)throw new Error((res&&res.error)||'Respons tidak sah');
+    toast('Pendaftaran direkodkan untuk Admin.');
+  }catch(err){toast('Akaun berjaya dibuat, tetapi rekod pendaftaran gagal dihantar. Maklumkan Admin.','warn');}
+}
+
 async function doRegister(){
   const nama=$('#rNama').value.trim(),user=$('#rUser').value.trim().toLowerCase(),p1=$('#rPass').value,p2=$('#rPass2').value;
   $('#rErr').classList.remove('on');
@@ -772,6 +781,7 @@ async function doRegister(){
   AUTH.users.push(u);AUTH.session=u.id;saveAuth();
   enterApp();
   toast('Selamat datang, '+u.nama.split(' ')[0]+'! Akaun '+(u.role==='admin'?'Admin':'Waris')+' dicipta.');
+  recordRegistration(u);
 }
 async function doLogin(){
   const user=$('#lUser').value.trim().toLowerCase(),pass=$('#lPass').value;
@@ -883,7 +893,7 @@ function layout(){
   DB.members.forEach(m=>[m.ayah,m.ibu].forEach(p=>{if(p&&by[p])(childMap[p]=childMap[p]||[]).push(m.id);}));
   const hasP=id=>{const m=by[id];return !!((m.ayah&&by[m.ayah])||(m.ibu&&by[m.ibu]));};
   const birth=m=>yearOf(m.lahir)||9999;
-  function spouseOf(m){if(!m.pasangan||!by[m.pasangan]||placed.has(m.pasangan))return null;const s=by[m.pasangan];if(hasP(s.id))return null;return s;}
+  function spouseOf(m){if(!m.pasangan||!by[m.pasangan]||placed.has(m.pasangan))return null;return by[m.pasangan];}
   function kidsOf(ids){const set=new Set();ids.forEach(id=>(childMap[id]||[]).forEach(k=>{if(!placed.has(k))set.add(k);}));return Array.from(set).sort((x,y)=>birth(by[x])-birth(by[y])||String(by[x].nama).localeCompare(String(by[y].nama)));}
   function measure(pid,depth){placed.add(pid);const sp=spouseOf(by[pid]);const ids=[pid];if(sp){placed.add(sp.id);ids.push(sp.id);}
     const kids=kidsOf(ids),kw=kids.map(k=>measure(k,depth+1));
@@ -896,7 +906,7 @@ function layout(){
     let cx=x+(inf.w-total)/2;inf.kids.forEach((k,i)=>{place(k,cx,depth+1);cx+=inf.kw[i]+GAP_X;});}
   const roots=DB.members.filter(m=>!hasP(m.id)).sort((a,b)=>(a.jantina===b.jantina?0:(a.jantina==='L'?-1:1))||birth(a)-birth(b));
   let cursor=0;
-  roots.forEach(r=>{if(placed.has(r.id))return;const w=measure(r.id,0);place(r.id,cursor,0);cursor+=w+140;});
+  roots.forEach(r=>{if(placed.has(r.id))return;const spr=r.pasangan&&by[r.pasangan]?by[r.pasangan]:null;if(spr&&!hasP(r.id)&&hasP(spr.id))return;const w=measure(r.id,0);place(r.id,cursor,0);cursor+=w+140;});
   DB.members.forEach(m=>{if(!placed.has(m.id)){const w=measure(m.id,0);place(m.id,cursor,0);cursor+=w+140;}});
   const familyMap=new Map();
   DB.members.forEach(m=>{
@@ -1140,17 +1150,30 @@ const APPS_SCRIPT=`/* ===== WarisanKu <-> Google Sheets (Code.gs) =====
 4) Deploy > New deployment > jenis: Web app
    - Execute as : Me
    - Who has access : Anyone
-5) Salin Web app URL (/exec) & masukkan Kunci API yang sama dalam aplikasi WarisanKu */
+5) Salin Web app URL (/exec) & masukkan Kunci API yang sama dalam aplikasi WarisanKu
+Nota: log pendaftaran tidak memerlukan API key kerana borang daftar digunakan sebelum tetapan API boleh diisi. Permintaan itu hanya boleh menambah baris Pendaftaran; jangan kongsi spreadsheet kepada umum. */
 
 var API_SECRET = 'tukar-kunci-rahsia-anda-2026';
 var SHEET_NAME = 'WarisanKu';
 var HEADERS = ['id','nama','jantina','lahir','meninggal','hidup','ayah','ibu','pasangan','lokasi','pekerjaan','catatan','foto','foto2'];
+var REGISTRATION_SHEET_NAME = 'Pendaftaran';
+var REGISTRATION_HEADERS = ['id_akaun','nama','nama_pengguna','peranan','tarikh_daftar'];
 
 function getSheet_(){
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var s = ss.getSheetByName(SHEET_NAME);
   if(!s){ s = ss.insertSheet(SHEET_NAME); }
   if(s.getLastRow() < 1){ s.getRange(1,1,1,HEADERS.length).setValues([HEADERS]); }
+  return s;
+}
+function getRegistrationSheet_(){
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var s = ss.getSheetByName(REGISTRATION_SHEET_NAME);
+  if(!s){ s = ss.insertSheet(REGISTRATION_SHEET_NAME); }
+  if(s.getLastRow() < 1){
+    s.getRange(1,1,1,REGISTRATION_HEADERS.length).setValues([REGISTRATION_HEADERS]);
+    s.setFrozenRows(1);
+  }
   return s;
 }
 function safeFormula_(v){
@@ -1191,8 +1214,28 @@ function doGet(e){
 function doPost(e){
   try{
     var body = JSON.parse(e.postData.contents);
-    if(API_SECRET && body.key !== API_SECRET){
+    if(body.action !== 'register' && API_SECRET && body.key !== API_SECRET){
       return out_({ok:false, error:'Kunci API tidak sah.'});
+    }
+    if(body.action === 'register'){
+      var r = body.registration || {};
+      var id = String(r.id || '').trim();
+      var nama = String(r.nama || '').trim();
+      var username = String(r.username || '').trim().toLowerCase();
+      var role = String(r.role || '');
+      if(!id || id.length > 80 || !nama || nama.length > 100 || !/^[a-z0-9_.]{3,20}$/.test(username) || (role !== 'admin' && role !== 'waris')){
+        return out_({ok:false, error:'Maklumat pendaftaran tidak sah.'});
+      }
+      var lock = LockService.getScriptLock();
+      lock.waitLock(10000);
+      try{
+        var rs = getRegistrationSheet_();
+        rs.appendRow([safeFormula_(id), safeFormula_(nama), safeFormula_(username), role, new Date()]);
+        var row = rs.getLastRow();
+        rs.getRange(row,1,1,4).setNumberFormat('@');
+        rs.getRange(row,5).setNumberFormat('yyyy-mm-dd hh:mm:ss');
+      }finally{ lock.releaseLock(); }
+      return out_({ok:true});
     }
     if(body.action === 'push'){
       var s = getSheet_();
@@ -1303,7 +1346,7 @@ function renderSyncView(){
       '<p style="margin:0;color:var(--txt-2);font-size:13.6px;line-height:1.7">WarisanKu menyimpan data (termasuk foto profil) ke Google Sheets anda melalui <b>Apps Script web app</b> percuma yang dilindungi kunci API rahsia. Data setempat kekal sebagai simpanan luar talian.</p></div>'+
     '<div class="card"><h4>1 · Kod Apps Script (salin ke spreadsheet anda)</h4>'+
       '<div class="codebox"><button class="btn sm primary copybtn" id="gsCopy">Salin kod</button><pre>'+esc(APPS_SCRIPT)+'</pre></div>'+
-      '<p class="hint">Kod ini mencipta sheet <b>WarisanKu</b> dengan 14 lajur, melindungi daripada suntikan formula dan mengesahkan <b>API_SECRET</b> pada setiap permintaan.</p></div>'+
+      '<p class="hint">Kod ini mencipta sheet <b>WarisanKu</b> (14 lajur) dan <b>Pendaftaran</b> (nama, nama pengguna, peranan &amp; tarikh). Kata laluan tidak direkodkan.</p></div>'+ 
     '<div class="card"><h4>2 · Langkah persediaan</h4><ol class="steps">'+
       '<li>Buka <b>sheets.new</b> dan cipta satu spreadsheet baharu.</li>'+
       '<li>Pilih <span class="kbd-inline">Extensions → Apps Script</span>, tampal kod di atas dan tukar <span class="kbd-inline">API_SECRET</span> kepada kata kunci anda sendiri, kemudian <span class="kbd-inline">Save</span>.</li>'+
@@ -1325,6 +1368,7 @@ function renderSyncView(){
       '<div><b style="font-size:13.6px">Auto-sync</b><p class="hint" style="margin-top:3px">Setiap perubahan dihantar ke Google Sheets secara automatik beberapa saat selepas disimpan.</p></div></div></div>'+
     '<div class="card"><h4>Nota Penting</h4><div>'+
       '<div class="fact"><div class="ic">🔒</div><p>Pastikan <b>API_SECRET</b> ditukar daripada nilai lalai supaya hanya pemilik kunci boleh membaca atau menulis ke sheet.</p></div>'+
+      '<div class="fact"><div class="ic">👤</div><p>Log pendaftaran menyimpan nama, nama pengguna, peranan dan masa daftar sahaja. Permintaan daftar boleh dibuat tanpa API key; pastikan spreadsheet tidak dikongsi kepada umum.</p></div>'+
       '<div class="fact"><div class="ic">🖼️</div><p>Foto dikecilkan ke 320px sebelum disimpan bagi menjimatkan ruang.</p></div>'+
       '<div class="fact"><div class="ic">📴</div><p>Luar talian: perubahan disimpan dalam peranti dahulu, sync semula apabila talian kembali.</p></div>'+
       '<div class="fact"><div class="ic">⚖️</div><p><b>Hantar</b> menggantikan kandungan sheet; <b>Tarik</b> menggantikan data peranti.</p></div>'+
@@ -1572,6 +1616,7 @@ function setTheme(t){
   $('#btnTheme').innerHTML=t==='dark'
     ?'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></svg>'
     :'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 14.5A8.5 8.5 0 019.5 4a8.5 8.5 0 105.9 14.2"/></svg>';
+  const bt=$('#btnTheme');if(bt){const lbl=t==='dark'?'Tukar tema cerah':'Tukar tema gelap';bt.title=lbl;bt.setAttribute('aria-label',lbl);}
   const meta=document.querySelector('meta[name=theme-color]');if(meta)meta.setAttribute('content',t==='dark'?'#08110e':'#f3efe5');
 }
 
