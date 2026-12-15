@@ -811,6 +811,7 @@ function enterApp(){
   applyRoleUI();
   computeGenerations();renderAll();setView('tree');
   setTimeout(fitView,240);
+  if(CFG.lastErr&&CFG.gsUrl&&navigator.onLine)setTimeout(()=>pushToSheet(true),3000);
 }
 
 /* ---------- STATE ---------- */
@@ -1142,27 +1143,39 @@ function syncPillUI(){
   p.title=!CFG.gsUrl?'Auto-sync belum dikonfigurasi':(CFG.lastErr?('Auto-sync gagal: '+CFG.lastErr):'Bersambung — auto-sync aktif');
 }
 function setSyncBusy(b){$$('[data-syncbtn]').forEach(x=>{x.disabled=b;});const ic=$('#syncIco');if(ic)ic.style.animation=b?'rot .8s linear infinite':'';}
-async function pushToSheet(silent){
+let pushInFlight=false,pushAgain=false;
+async function pushToSheet(silent,_attempt){
+  _attempt=_attempt||0;
+  if(pushInFlight){if(silent)pushAgain=true;return;}
   if(!canEdit()){if(!silent)gate();return;}
   if(!CFG.gsUrl){if(!silent)toast('Sambungan sandaran belum dikonfigurasi','warn');return;}
   const rows=DB.members.map(m=>({id:m.id,nama:m.nama,jantina:m.jantina,lahir:m.lahir||'',meninggal:m.meninggal||'',hidup:!!m.hidup,ayah:m.ayah||'',ibu:m.ibu||'',pasangan:m.pasangan||'',lokasi:m.lokasi||'',pekerjaan:m.pekerjaan||'',catatan:m.catatan||'',foto:m.foto||''}));
   const size=JSON.stringify(rows).length;
   if(!silent&&size>8*1024*1024){const ok=await ask('Muatan besar','Saiz data kira-kira '+Math.round(size/1024/1024)+' MB. Teruskan?','Hantar juga');if(!ok)return;}
   if(!silent){const ok=await ask('Hantar data sandaran?','<b>'+rows.length+'</b> rekod &amp; foto akan dihantar. Kandungan sandaran akan diganti sepenuhnya.','Hantar');if(!ok)return;}
-  setSyncBusy(true);
+  pushInFlight=true;setSyncBusy(true);
   try{
-    const res=await withTimeout(gsPost(CFG.gsUrl,{action:'push',key:CFG.gsKey||'',rows:rows,client:'warisanku'}),60000);
+    const res=await withTimeout(gsPost(CFG.gsUrl,{action:'push',key:CFG.gsKey||'',rows:rows,client:'warisanku'}),120000);
     if(res&&res.ok){CFG.lastSync=Date.now();CFG.lastErr='';saveCfg();if(!silent)toast(rows.length+' rekod dihantar ke sandaran');}
     else throw new Error((res&&res.error)||'Respons tidak sah');
-  }catch(e){CFG.lastErr=String(e.message||e);saveCfg();if(!silent)toast('Gagal hantar: '+CFG.lastErr,'warn');}
-  setSyncBusy(false);syncPillUI();
+  }catch(e){
+    CFG.lastErr=String(e.message||e);saveCfg();
+    if(!silent)toast('Gagal hantar: '+CFG.lastErr,'warn');
+    else if(/Tamat masa|Failed to fetch|NetworkError/i.test(CFG.lastErr)&&_attempt<2){
+      setSyncBusy(false);syncPillUI();pushInFlight=false;
+      setTimeout(()=>pushToSheet(true,_attempt+1),_attempt?15000:5000);
+      return;
+    }
+  }
+  setSyncBusy(false);syncPillUI();pushInFlight=false;
+  if(pushAgain){pushAgain=false;pushToSheet(true);}
 }
 async function pullFromSheet(){
   if(!gate())return;
   if(!CFG.gsUrl){toast('URL web app belum diisi','warn');return;}
   setSyncBusy(true);
   try{
-    const res=await withTimeout(gsGet(CFG.gsUrl,CFG.gsKey),45000);
+    const res=await withTimeout(gsGet(CFG.gsUrl,CFG.gsKey),90000);
     if(!res||!res.ok)throw new Error((res&&res.error)||'Respons tidak sah');
     const rows=res.rows||[];
     const clean=rows.filter(x=>x&&x.nama).map(x=>({id:x.id||uid(),nama:String(x.nama),jantina:x.jantina==='P'?'P':'L',lahir:cleanDate(x.lahir),meninggal:cleanDate(x.meninggal),hidup:x.hidup!==false,ayah:x.ayah||'',ibu:x.ibu||'',pasangan:x.pasangan||'',lokasi:x.lokasi||'',pekerjaan:x.pekerjaan||'',catatan:x.catatan||'',foto:(typeof x.foto==='string'&&x.foto.indexOf('data:image')===0)?x.foto:'',created:Date.now()}));
