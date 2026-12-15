@@ -834,6 +834,7 @@ function enterApp(){
   applyRoleUI();
   computeGenerations();renderAll();setView('tree');
   setTimeout(fitView,240);
+  if(AUTH.sessionToken&&navigator.onLine)setTimeout(()=>refreshDataFromCloud(false),0);
   if(CFG.lastErr&&CFG.gsUrl&&navigator.onLine)setTimeout(()=>pushToSheet(true),3000);
 }
 
@@ -854,6 +855,28 @@ function save(){
   if(canEdit()&&CFG.auto&&CFG.gsUrl&&navigator.onLine){clearTimeout(autoT);autoT=setTimeout(()=>pushToSheet(true),2500);}
 }
 function load(){try{const r=localStorage.getItem(LS);if(r){const o=JSON.parse(r);if(o&&Array.isArray(o.members)){DB=o;return true;}}}catch(e){}return false;}
+function cleanCloudRows(rows){return (rows||[]).filter(x=>x&&x.nama).map(x=>({id:x.id||uid(),nama:String(x.nama),jantina:x.jantina==='P'?'P':'L',lahir:cleanDate(x.lahir),meninggal:cleanDate(x.meninggal),hidup:x.hidup!==false,ayah:x.ayah||'',ibu:x.ibu||'',pasangan:x.pasangan||'',lokasi:x.lokasi||'',pekerjaan:x.pekerjaan||'',catatan:x.catatan||'',foto:(typeof x.foto==='string'&&x.foto.indexOf('data:image')===0)?x.foto:'',created:Date.now()}));}
+async function refreshDataFromCloud(silent){
+  if(!AUTH.sessionToken||!navigator.onLine)return false;
+  try{
+    const res=await cloudPost({action:'authPull',token:AUTH.sessionToken});
+    const remote=cleanCloudRows(res.rows);
+    if(!remote.length&&DB.members.length){
+      if(canEdit()){
+        await pushToSheet(true);
+        if(!CFG.lastErr){toast('Data sedia ada dihantar ke Google Sheets.');return true;}
+      }
+      toast('Data awan masih kosong. Data peranti dikekalkan; minta Admin menyegerakkan salasilah.','warn');
+      return false;
+    }
+    DB.members=remote;DB.updated=Date.now();
+    try{localStorage.setItem(LS,JSON.stringify(DB));}catch(e){toast('Storan peranti penuh — sebahagian data gagal disimpan.','warn');}
+    CFG.lastSync=Date.now();CFG.lastErr='';saveCfg();syncPillUI();
+    UI.fit=false;renderAll();if(UI.view==='tree')setTimeout(fitView,160);
+    if(!silent)toast(remote.length+' rekod disegerakkan dari Google Sheets.');
+    return true;
+  }catch(e){if(!silent)toast('Gagal tarik data: '+String(e.message||e),'warn');return false;}
+}
 function index(){const m={};DB.members.forEach(x=>m[x.id]=x);return m;}
 
 /* ---------- TOAST / MODAL ---------- */
@@ -1178,7 +1201,8 @@ async function pushToSheet(silent,_attempt){
   if(!silent){const ok=await ask('Hantar data sandaran?','<b>'+rows.length+'</b> rekod &amp; foto akan dihantar. Kandungan sandaran akan diganti sepenuhnya.','Hantar');if(!ok)return;}
   pushInFlight=true;setSyncBusy(true);
   try{
-    const res=await withTimeout(gsPost(CFG.gsUrl,{action:'push',key:CFG.gsKey||'',rows:rows,client:'warisanku'}),120000);
+    const payload=AUTH.sessionToken?{action:'authPush',token:AUTH.sessionToken,rows:rows}:{action:'push',key:CFG.gsKey||'',rows:rows,client:'warisanku'};
+    const res=await withTimeout(gsPost(CFG.gsUrl,payload),120000);
     if(res&&res.ok){CFG.lastSync=Date.now();CFG.lastErr='';saveCfg();if(!silent)toast(rows.length+' rekod dihantar ke sandaran');}
     else throw new Error((res&&res.error)||'Respons tidak sah');
   }catch(e){
@@ -1198,10 +1222,9 @@ async function pullFromSheet(){
   if(!CFG.gsUrl){toast('URL web app belum diisi','warn');return;}
   setSyncBusy(true);
   try{
-    const res=await withTimeout(gsGet(CFG.gsUrl,CFG.gsKey),90000);
+    const res=AUTH.sessionToken?await withTimeout(gsPost(CFG.gsUrl,{action:'authPull',token:AUTH.sessionToken}),90000):await withTimeout(gsGet(CFG.gsUrl,CFG.gsKey),90000);
     if(!res||!res.ok)throw new Error((res&&res.error)||'Respons tidak sah');
-    const rows=res.rows||[];
-    const clean=rows.filter(x=>x&&x.nama).map(x=>({id:x.id||uid(),nama:String(x.nama),jantina:x.jantina==='P'?'P':'L',lahir:cleanDate(x.lahir),meninggal:cleanDate(x.meninggal),hidup:x.hidup!==false,ayah:x.ayah||'',ibu:x.ibu||'',pasangan:x.pasangan||'',lokasi:x.lokasi||'',pekerjaan:x.pekerjaan||'',catatan:x.catatan||'',foto:(typeof x.foto==='string'&&x.foto.indexOf('data:image')===0)?x.foto:'',created:Date.now()}));
+    const clean=cleanCloudRows(res.rows);
     setSyncBusy(false);
     const ok=await ask('Tarik '+clean.length+' rekod?','Data dalam peranti ('+DB.members.length+' ahli) akan <b>diganti</b> dengan data dari sandaran.','Tarik & Ganti');
     if(!ok)return;

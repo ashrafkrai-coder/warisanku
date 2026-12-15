@@ -6,7 +6,7 @@
    - Execute as : Me
    - Who has access : Anyone
 5) Salin Web app URL (/exec) & masukkan Kunci API yang sama dalam aplikasi WarisanKu
-Nota: authStatus/authRegister/authStart/authFinish/authValidate ialah endpoint awam untuk membolehkan login sebelum pengguna mengisi API key. Akaun disimpan di tab Akaun dengan salt/verifier PBKDF2; hadkan akses spreadsheet. Daftar pertama menjadi Admin, seterusnya Waris. Tukar peranan dalam lajur peranan tab Akaun untuk melantik Admin tambahan. */
+Nota: endpoint auth* membolehkan login dan sync menggunakan sesi tanpa API key. authPush hanya menerima sesi Admin. Akaun disimpan di tab Akaun dengan salt/verifier PBKDF2; hadkan akses spreadsheet. Daftar pertama menjadi Admin, seterusnya Waris. Tukar peranan dalam lajur peranan tab Akaun untuk melantik Admin tambahan. */
 
 var API_SECRET = 'tukar-kunci-rahsia-anda-2026';
 var SHEET_NAME = 'WarisanKu';
@@ -77,6 +77,46 @@ function issueAuthSession_(a) {
   var token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
   CacheService.getScriptCache().put('session:' + token, JSON.stringify(publicAccount_(a)), AUTH_SESSION_SECONDS);
   return token;
+}
+
+function getAuthSession_(token) {
+  var raw = CacheService.getScriptCache().get('session:' + String(token || ''));
+  if (!raw) return null;
+  var saved = JSON.parse(raw);
+  var account = findAccount_(saved.username);
+  return account && account.active ? account : null;
+}
+
+function readMemberRows_() {
+  var s = getSheet_();
+  var last = s.getLastRow();
+  if (last < 2) return [];
+  return s.getRange(2, 1, last - 1, HEADERS.length).getValues()
+    .filter(function(r) { return r[0]; })
+    .map(function(r) {
+      return {
+        id: cellStr_(r[0]), nama: cellStr_(r[1]), jantina: cellStr_(r[2]), lahir: cellStr_(r[3]),
+        meninggal: cellStr_(r[4]), hidup: cellStr_(r[5]) === '1', ayah: cellStr_(r[6]), ibu: cellStr_(r[7]),
+        pasangan: cellStr_(r[8]), lokasi: cellStr_(r[9]), pekerjaan: cellStr_(r[10]), catatan: cellStr_(r[11]),
+        foto: cellStr_(r[12]) + cellStr_(r[13])
+      };
+    });
+}
+
+function writeMemberRows_(rows) {
+  if (!Array.isArray(rows) || rows.length > 5000) throw new Error('Senarai rekod tidak sah atau terlalu besar.');
+  var s = getSheet_();
+  var output = rows.map(function(r) {
+    r = r || {};
+    var f = String(r.foto || '');
+    return [safeFormula_(r.id), safeFormula_(r.nama), safeFormula_(r.jantina), safeFormula_(r.lahir), safeFormula_(r.meninggal), r.hidup ? 1 : 0,
+      safeFormula_(r.ayah), safeFormula_(r.ibu), safeFormula_(r.pasangan), safeFormula_(r.lokasi), safeFormula_(r.pekerjaan), safeFormula_(r.catatan),
+      f.slice(0, 49000), f.slice(49000, 98000)];
+  });
+  s.clearContents();
+  s.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]);
+  if (output.length) s.getRange(2, 1, output.length, HEADERS.length).setNumberFormat('@').setValues(output);
+  return output.length;
 }
 
 function authPost_(body) {
@@ -159,6 +199,22 @@ function authPost_(body) {
     CacheService.getScriptCache().put('session:' + token, JSON.stringify(updated), AUTH_SESSION_SECONDS);
     return { ok: true, user: updated };
   }
+  if (action === 'authPull') {
+    var account = getAuthSession_(body.token);
+    if (!account) return { ok: false, error: 'Sesi tamat. Log masuk semula.' };
+    return { ok: true, rows: readMemberRows_() };
+  }
+  if (action === 'authPush') {
+    var account = getAuthSession_(body.token);
+    if (!account || account.role !== 'admin') return { ok: false, error: 'Hanya Admin boleh menyimpan perubahan salasilah.' };
+    var lock = LockService.getScriptLock();
+    lock.waitLock(10000);
+    try {
+      return { ok: true, count: writeMemberRows_(body.rows || []) };
+    } finally {
+      lock.releaseLock();
+    }
+  }
   return null;
 }
 
@@ -203,31 +259,7 @@ function doGet(e) {
     if (API_SECRET && (!e || !e.parameter || e.parameter.key !== API_SECRET)) {
       return out_({ ok: false, error: 'Kunci API tidak sah atau tiada.' });
     }
-    var s = getSheet_();
-    var last = s.getLastRow();
-    var rows = [];
-    if (last > 1) {
-      rows = s.getRange(2, 1, last - 1, HEADERS.length).getValues()
-        .filter(function(r) { return r[0]; })
-        .map(function(r) {
-          return {
-            id: cellStr_(r[0]),
-            nama: cellStr_(r[1]),
-            jantina: cellStr_(r[2]),
-            lahir: cellStr_(r[3]),
-            meninggal: cellStr_(r[4]),
-            hidup: (cellStr_(r[5]) === '1'),
-            ayah: cellStr_(r[6]),
-            ibu: cellStr_(r[7]),
-            pasangan: cellStr_(r[8]),
-            lokasi: cellStr_(r[9]),
-            pekerjaan: cellStr_(r[10]),
-            catatan: cellStr_(r[11]),
-            foto: cellStr_(r[12]) + cellStr_(r[13])
-          };
-        });
-    }
-    return out_({ ok: true, rows: rows });
+    return out_({ ok: true, rows: readMemberRows_() });
   } catch (err) {
     return out_({ ok: false, error: String(err) });
   }
@@ -264,34 +296,10 @@ function doPost(e) {
       return out_({ ok: true });
     }
     if (body.action === 'push') {
-      var s = getSheet_();
-      s.clearContents();
-      s.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]);
-      var rows = (body.rows || []).map(function(r) {
-        var f = r.foto || '';
-        return [
-          safeFormula_(r.id),
-          safeFormula_(r.nama),
-          safeFormula_(r.jantina),
-          safeFormula_(r.lahir),
-          safeFormula_(r.meninggal),
-          r.hidup ? 1 : 0,
-          safeFormula_(r.ayah),
-          safeFormula_(r.ibu),
-          safeFormula_(r.pasangan),
-          safeFormula_(r.lokasi),
-          safeFormula_(r.pekerjaan),
-          safeFormula_(r.catatan),
-          f.slice(0, 49000),
-          f.slice(49000, 98000)
-        ];
-      });
-      if (rows.length) {
-        s.getRange(2, 1, rows.length, HEADERS.length)
-          .setNumberFormat('@')
-          .setValues(rows);
-      }
-      return out_({ ok: true, count: rows.length });
+      var lock = LockService.getScriptLock();
+      lock.waitLock(10000);
+      try { return out_({ ok: true, count: writeMemberRows_(body.rows || []) }); }
+      finally { lock.releaseLock(); }
     }
     return out_({ ok: false, error: 'Tindakan tidak dikenali: ' + body.action });
   } catch (err) {
