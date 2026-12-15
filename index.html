@@ -494,10 +494,10 @@ select.mini{padding:7px 10px;border-radius:99px;border:1px solid var(--line);bac
         <div class="afield"><label>Pilih peranan</label>
           <div class="rolecards" id="roleCards">
             <button type="button" class="rolecard" data-role="admin" id="rcAdmin">
-              <span class="tick">✓</span><span class="ric">🛡️</span><b>Admin</b><small>Kawalan penuh — tambah, sunting, padam, foto &amp; auto-sync sandaran.</small>
+              <span class="tick">✓</span><span class="ric">🛡️</span><b>Admin</b><small>Pendaftar pertama menjadi Admin. Admin tambahan diluluskan melalui tab Akaun.</small>
             </button>
             <button type="button" class="rolecard on w" data-role="waris" id="rcWaris">
-              <span class="tick">✓</span><span class="ric">👪</span><b>Waris</b><small>Lihat carta, foto, jejak pertalian &amp; garis masa sahaja.</small>
+              <span class="tick">✓</span><span class="ric">👪</span><b>Waris</b><small>Pendaftar seterusnya menjadi Waris dan boleh log masuk pada peranti lain.</small>
             </button>
           </div>
         </div>
@@ -505,7 +505,7 @@ select.mini{padding:7px 10px;border-radius:99px;border:1px solid var(--line);bac
         <div class="afield" id="wCode" style="display:none"><label for="rCode">Kod Pentadbir</label><input id="rCode" placeholder="Minta kod daripada Admin sedia ada"></div>
         <button class="asubmit" type="submit">Daftar &amp; Masuk</button>
         <div class="aerr" id="rErr"></div>
-        <p class="anote">Akaun disimpan pada peranti ini. Daftar pada setiap peranti yang digunakan.</p>
+        <p class="anote">Akaun disimpan di tab Akaun dalam Google Sheets. Pendaftar pertama menjadi Admin; pendaftar seterusnya menjadi Waris.</p>
       </form>
     </div>
   </div>
@@ -704,12 +704,28 @@ function canEdit(){const u=currentUser();return !!u&&u.role==='admin';}
 function gate(msg){if(canEdit())return true;toast(msg||'Akaun Waris adalah baca sahaja — hubungi Admin untuk perubahan.','warn');return false;}
 
 let regRole='waris';
+let CLOUD_HAS_ACCOUNTS=null;
+async function refreshAuthStatus(){
+  try{
+    const res=await withTimeout(gsPost(CFG.gsUrl,{action:'authStatus'}),15000);
+    if(!res||!res.ok)throw new Error((res&&res.error)||'Sambungan gagal');
+    CLOUD_HAS_ACCOUNTS=!!res.initialized;
+    applyRoleCards(!CLOUD_HAS_ACCOUNTS);
+    $('#lNote').textContent=CLOUD_HAS_ACCOUNTS?'Akaun boleh digunakan pada semua peranti. Jika belum ada akaun, daftar dahulu.':'Belum ada akaun — pendaftar pertama akan menjadi Admin.';
+    return true;
+  }catch(e){CLOUD_HAS_ACCOUNTS=null;return false;}
+}
 function showAuth(){
   $('#authScreen').classList.add('on');
   document.body.style.overflow='hidden';
   const first=!AUTH.users.length;
   if(first){switchTab('reg');regRole='admin';applyRoleCards(true);}
   else switchTab('login');
+  refreshAuthStatus().then(ok=>{
+    if(!ok)return;
+    if(!CLOUD_HAS_ACCOUNTS)switchTab('reg');
+    else if(!AUTH.sessionToken)switchTab('login');
+  });
   authNote();
 }
 function hideAuth(){$('#authScreen').classList.remove('on');document.body.style.overflow='';}
@@ -722,29 +738,39 @@ function switchTab(t){
 }
 function applyRoleCards(first){
   $$('#roleCards .rolecard').forEach(c=>c.classList.remove('on'));
-  const sel=regRole==='admin'?$('#rcAdmin'):$('#rcWaris');
+  regRole=first?'admin':'waris';
+  const sel=first?$('#rcAdmin'):$('#rcWaris');
   sel.classList.add('on');
-  $('#rcAdmin').classList.toggle('locked',!!first&&regRole==='admin');
+  $('#rcAdmin').classList.add('locked');
   $('#rcWaris').classList.toggle('locked',!!first);
-  const hasUsers=AUTH.users.length>0;
-  $('#wCodeSet').style.display=(regRole==='admin'&&!hasUsers)?'':'none';
-  $('#wCode').style.display=(regRole==='admin'&&hasUsers)?'':'none';
+  $('#wCodeSet').style.display='none';
+  $('#wCode').style.display='none';
 }
 function authNote(){
-  $('#lNote').textContent=AUTH.users.length
-    ?'Tiada akaun? Tekan "Daftar Akaun" di atas.'
-    :'Belum ada akaun — daftar sekarang. Akaun pertama akan menjadi Admin.';
+  $('#lNote').textContent='Akaun disimpan di Google Sheets dan boleh digunakan pada peranti lain.';
 }
 function shake(){$('#authCard').classList.remove('shake');void $('#authCard').offsetWidth;$('#authCard').classList.add('shake');}
 function authErr(id,msg){const e=$(id);e.textContent=msg;e.classList.add('on');shake();}
 
-async function recordRegistration(u){
-  if(!CFG.gsUrl)return;
-  try{
-    const res=await withTimeout(gsPost(CFG.gsUrl,{action:'register',registration:{id:u.id,nama:u.nama,username:u.username,role:u.role}}),15000);
-    if(!res||!res.ok)throw new Error((res&&res.error)||'Respons tidak sah');
-    toast('Pendaftaran direkodkan untuk Admin.');
-  }catch(err){toast('Akaun berjaya dibuat, tetapi rekod pendaftaran gagal dihantar. Maklumkan Admin.','warn');}
+const AUTH_KDF_ITERATIONS=210000;
+function bytesToHex(bytes){return Array.from(bytes).map(b=>b.toString(16).padStart(2,'0')).join('');}
+function hexToBytes(hex){return new Uint8Array((hex.match(/.{2}/g)||[]).map(x=>parseInt(x,16)));}
+function makeSalt(){const b=new Uint8Array(16);crypto.getRandomValues(b);return bytesToHex(b);}
+async function deriveVerifier(password,saltHex,iterations){
+  if(!crypto.subtle)throw new Error('Login selamat memerlukan HTTPS.');
+  const material=await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveBits']);
+  const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:hexToBytes(saltHex),iterations:iterations||AUTH_KDF_ITERATIONS,hash:'SHA-256'},material,256);
+  return bytesToHex(new Uint8Array(bits));
+}
+async function makeLoginProof(verifier,challenge){
+  const key=await crypto.subtle.importKey('raw',hexToBytes(verifier),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  return bytesToHex(new Uint8Array(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(challenge))));
+}
+async function cloudPost(payload){
+  if(!CFG.gsUrl)throw new Error('URL Google Apps Script belum ditetapkan.');
+  const res=await withTimeout(gsPost(CFG.gsUrl,payload),30000);
+  if(!res||!res.ok)throw new Error((res&&res.error)||'Sambungan akaun gagal.');
+  return res;
 }
 
 async function doRegister(){
@@ -752,39 +778,36 @@ async function doRegister(){
   $('#rErr').classList.remove('on');
   if(!nama)return authErr('#rErr','Nama penuh wajib diisi.');
   if(!/^[a-z0-9_.]{3,20}$/.test(user))return authErr('#rErr','Nama pengguna: 3–20 aksara, huruf kecil/nombor sahaja.');
-  if(AUTH.users.some(u=>u.username===user))return authErr('#rErr','Nama pengguna ini sudah diambil. Cuba yang lain.');
   if(p1.length<6)return authErr('#rErr','Kata laluan mesti sekurang-kurangnya 6 aksara.');
   if(p1!==p2)return authErr('#rErr','Ulangan kata laluan tidak sepadan.');
-  const first=!AUTH.users.length;
-  if(first)regRole='admin';
-  if(regRole==='admin'){
-    if(first){
-      const code=$('#rCodeSet').value.trim();
-      if(code.length<4)return authErr('#rErr','Kod Pentadbir mesti sekurang-kurangnya 4 aksara.');
-      AUTH.adminHash=await hashPass(code);
-    }else{
-      const code=$('#rCode').value.trim();
-      if(!code||await hashPass(code)!==AUTH.adminHash)return authErr('#rErr','Kod Pentadbir salah. Minta kod daripada Admin sedia ada.');
-    }
-  }
-  const u={id:uid(),nama:nama,username:user,pass:await hashPass(p1),role:first?'admin':regRole,created:Date.now()};
-  AUTH.users.push(u);AUTH.session=u.id;saveAuth();
-  enterApp();
-  toast('Selamat datang, '+u.nama.split(' ')[0]+'! Akaun '+(u.role==='admin'?'Admin':'Waris')+' dicipta.');
-  recordRegistration(u);
+  try{
+    const salt=makeSalt(),verifier=await deriveVerifier(p1,salt);
+    const res=await cloudPost({action:'authRegister',account:{id:uid(),nama:nama,username:user,salt:salt,iterations:AUTH_KDF_ITERATIONS,verifier:verifier}});
+    const u=res.user;
+    AUTH.users=AUTH.users.filter(x=>x.username!==u.username);
+    AUTH.users.push(u);AUTH.session=u.id;AUTH.sessionToken=res.token;saveAuth();
+    CLOUD_HAS_ACCOUNTS=true;
+    enterApp();
+    toast('Akaun '+(u.role==='admin'?'Admin':'Waris')+' berjaya didaftarkan dan boleh digunakan pada peranti lain.');
+  }catch(err){authErr('#rErr',String(err.message||err));}
 }
 async function doLogin(){
   const user=$('#lUser').value.trim().toLowerCase(),pass=$('#lPass').value;
   $('#lErr').classList.remove('on');
-  const u=AUTH.users.find(x=>x.username===user);
-  if(!u)return authErr('#lErr','Nama pengguna tidak ditemui. Daftar dahulu untuk melihat aplikasi.');
-  if(await hashPass(pass)!==u.pass)return authErr('#lErr','Kata laluan salah. Cuba lagi.');
-  AUTH.session=u.id;saveAuth();
-  enterApp();
-  toast('Selamat kembali, '+u.nama.split(' ')[0]+' ('+(u.role==='admin'?'Admin':'Waris')+')');
+  try{
+    const start=await cloudPost({action:'authStart',username:user});
+    const verifier=await deriveVerifier(pass,start.salt,start.iterations);
+    const proof=await makeLoginProof(verifier,start.challenge);
+    const res=await cloudPost({action:'authFinish',challengeId:start.challengeId,proof:proof});
+    const u=res.user;
+    AUTH.users=AUTH.users.filter(x=>x.username!==u.username);
+    AUTH.users.push(u);AUTH.session=u.id;AUTH.sessionToken=res.token;saveAuth();
+    enterApp();
+    toast('Selamat kembali, '+u.nama.split(' ')[0]+' ('+(u.role==='admin'?'Admin':'Waris')+')');
+  }catch(err){authErr('#lErr',String(err.message||err));}
 }
 function logout(){
-  AUTH.session=null;saveAuth();
+  AUTH.session=null;AUTH.sessionToken='';saveAuth();
   closeDrawer();hideModalSafe();
   document.body.classList.remove('waris');
   $('#app').style.visibility='hidden';
@@ -1434,7 +1457,7 @@ function setTheme(t){
 function bind(){
   /* AUTH events */
   $('#tabLogin').onclick=()=>switchTab('login');
-  $('#tabReg').onclick=()=>switchTab('reg');
+  $('#tabReg').onclick=()=>refreshAuthStatus().then(()=>switchTab('reg'));
   $('#formLogin').onsubmit=e=>{e.preventDefault();doLogin();};
   $('#formReg').onsubmit=e=>{e.preventDefault();doRegister();};
   $('#rcAdmin').onclick=()=>{if(!AUTH.users.length)return;regRole='admin';applyRoleCards(false);};
@@ -1565,7 +1588,15 @@ function init(){
   bind();netUI();syncPillUI();setupPWA();
   $('#app').style.visibility='hidden';
   if(AUTH.session&&AUTH.users.find(u=>u.id===AUTH.session)){
-    enterApp();
+    if(AUTH.sessionToken&&navigator.onLine){
+      const localUser=currentUser();
+      cloudPost({action:'authValidate',token:AUTH.sessionToken}).then(res=>{
+        AUTH.users=AUTH.users.filter(u=>u.id!==localUser.id);AUTH.users.push(res.user);saveAuth();enterApp();
+      }).catch(err=>{
+        if(err instanceof TypeError||/Tamat masa|NetworkError|Failed to fetch/i.test(String(err.message||err))){enterApp();return;}
+        AUTH.session=null;AUTH.sessionToken='';saveAuth();showAuth();
+      });
+    }else enterApp();
   }else{
     showAuth();
   }
