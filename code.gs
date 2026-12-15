@@ -137,7 +137,8 @@ function authPost_(body) {
     var challenge = JSON.parse(raw);
     var account = findAccount_(challenge.username);
     if (!account || !account.active) return { ok: false, error: 'Nama pengguna atau kata laluan tidak sah.' };
-    var expected = bytesHex_(Utilities.computeHmacSha256Signature(challenge.challenge, hexBytes_(account.verifier)));
+    var challengeBytes = Utilities.newBlob(challenge.challenge, 'text/plain').getBytes();
+    var expected = bytesHex_(Utilities.computeHmacSha256Signature(challengeBytes, hexBytes_(account.verifier)));
     if (!constantTimeEqual_(expected, String(body.proof || '').toLowerCase())) {
       var failKey = 'authfail:' + challenge.username;
       var failures = Number(cache.get(failKey) || 0) + 1;
